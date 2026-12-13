@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.env
+
+# Regenerable caches & evaluation run logs
+*.npz
+eval/results/
+
+# Local notes, scratch, and superseded prototypes (kept locally, not pushed)
+reglo-project-context.md
+docs/
+first.ipynb
+ph3-generate.py
+data/test.csv
