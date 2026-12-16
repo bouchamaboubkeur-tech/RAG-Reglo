@@ -1,120 +1,191 @@
-"""chat.py — Interactive terminal chatbot for Réglo.
+"""Option C chatbot: embedding router + query shaper + memory + RAG-with-history.
 
 Usage:
-    py chat.py                  # default: with follow-up rewriting
-    py chat.py --no-rewrite     # stateless (faster, no rewrite LLM call)
-    py chat.py -v               # show retrieved chunks + checks on each turn
+    py app/chat.py            # normal
+    py app/chat.py -v         # verbose: route, decision, chunks, tokens, checks
 """
 
 import argparse
-import json
 import sys
-import urllib.request
 from datetime import datetime
+from pathlib import Path
 
-from src.generate import (
-    TOP_K,
-    MODEL,
-    URL,
-    load_resources,
-    answer_question,
-    format_answer,
-)
+APP_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = APP_DIR.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.config import HISTORY_WINDOW_TURNS
+from app.memory import Memory, Turn
+from app.query_shaper import shape
+from app.router import Router
+from app.generate_v2 import answer_question_v2, reply_meta
+from src.generate import load_resources, format_answer
+from src.config import LLM_MODEL, TOP_K
 
 
 BANNER = (
     "\n"
     "============================================================\n"
     "  Réglo — Assistant réglementation Université Paris-Saclay\n"
-    "  Tapez votre question. /help pour l'aide, /quit pour quitter.\n"
+    "  (Option C: router + history)   /help   /quit\n"
     "============================================================\n"
 )
 
 HELP_TEXT = """
-Commandes disponibles:
+Commandes:
   /help              Afficher cette aide
   /quit, /exit, /q   Quitter
-  /verbose           Activer/désactiver l'affichage des chunks récupérés
-  /rewrite [on|off]  Activer/désactiver la réécriture des questions de suivi
-  /history           Voir l'historique des échanges
+  /verbose           Activer/désactiver le mode verbose
+  /history           Voir l'historique
   /reset             Effacer l'historique
 """
 
-FOLLOWUP_STARTERS = ("et ", "and ", "pour ", "for ", "et pour ", "and for ",
-                     "mais ", "but ", "sinon ", "otherwise ")
-REFERENCE_WORDS = {"it", "this", "that", "they", "them", "there",
-                   "ça", "cela", "celui", "celle", "ceux", "celles",
-                   "celle-ci", "celui-ci", "ceux-ci"}
-FOLLOWUP_MAX_WORDS = 8
+LANG_HINTS = {
+    "fr": {
+        "words": {
+            "bonjour", "salut", "coucou", "bonsoir", "merci", "oui", "non",
+            "au", "revoir", "à", "plus", "bonne", "journée", "soirée",
+            "comment", "va", "très", "bien", "parfait", "accord",
+            "ça", "ca", "svp", "stp",
+        },
+        "chars": "àâäéèêëîïôöùûüçœ",
+    },
+    "en": {
+        "words": {
+            "hello", "hi", "hey", "thanks", "thank", "you", "bye", "goodbye",
+            "good", "day", "how", "are", "ok", "great", "welcome", "fine",
+            "well", "what", "about", "ur", "your", "please", "u", "did",
+            "pass", "nice", "right", "sure",
+        },
+        "chars": "",
+    },
+    "es": {
+        "words": {
+            "hola", "gracias", "buenos", "días", "buenas", "tardes", "noches",
+            "adiós", "cómo", "estás", "bien", "qué", "tal", "por", "favor",
+            "perfecto", "genial", "vale",
+        },
+        "chars": "ñ¿¡áéíóú",
+    },
+    "de": {
+        "words": {
+            "hallo", "danke", "tschüss", "guten", "morgen", "tag", "abend",
+            "wie", "geht", "bitte", "auf", "wiedersehen", "toll",
+        },
+        "chars": "äöüß",
+    },
+    "it": {
+        "words": {
+            "ciao", "grazie", "buongiorno", "buonasera", "arrivederci",
+            "come", "stai", "bene", "per", "favore", "perfetto",
+        },
+        "chars": "",
+    },
+}
 
-REWRITE_SYSTEM = """You convert a follow-up question from a conversation into a single standalone question for a RAG system.
+CANNED = {
+    "fr": {
+        "greeting": "Bonjour ! Posez-moi une question sur la réglementation "
+                    "de l'Université Paris-Saclay.",
+        "thanks":   "Avec plaisir. Autre chose ?",
+        "ok":       "Parfait. Autre chose ?",
+        "bye":      "Au revoir et bonne journée !",
+        "default":  "Posez-moi une question sur la réglementation de "
+                    "l'Université Paris-Saclay.",
+    },
+    "en": {
+        "greeting": "Hello! Ask me a question about Université Paris-Saclay "
+                    "regulations.",
+        "thanks":   "You're welcome. Anything else?",
+        "ok":       "Great. Anything else?",
+        "bye":      "Goodbye and have a good day!",
+        "default":  "Ask me a question about Université Paris-Saclay regulations.",
+    },
+    "es": {
+        "greeting": "¡Hola! Hazme una pregunta sobre la normativa de la "
+                    "Université Paris-Saclay.",
+        "thanks":   "De nada. ¿Algo más?",
+        "ok":       "Perfecto. ¿Algo más?",
+        "bye":      "¡Adiós y que tengas un buen día!",
+        "default":  "Hazme una pregunta sobre la normativa de la "
+                    "Université Paris-Saclay.",
+    },
+    "de": {
+        "greeting": "Hallo! Stell mir eine Frage zur Regelung der "
+                    "Université Paris-Saclay.",
+        "thanks":   "Gern geschehen. Noch etwas?",
+        "ok":       "Super. Noch etwas?",
+        "bye":      "Auf Wiedersehen und einen schönen Tag!",
+        "default":  "Stell mir eine Frage zur Regelung der Université Paris-Saclay.",
+    },
+    "it": {
+        "greeting": "Ciao! Fammi una domanda sul regolamento dell'Université "
+                    "Paris-Saclay.",
+        "thanks":   "Prego. Altro?",
+        "ok":       "Perfetto. Altro?",
+        "bye":      "Arrivederci e buona giornata!",
+        "default":  "Fammi una domanda sul regolamento dell'Université Paris-Saclay.",
+    },
+}
 
-Rules:
-1. Preserve the language of the follow-up question.
-2. Preserve all named entities, dates, components, and constraints from the history.
-3. Never invent information not present in the history.
-4. If the follow-up is already standalone, return it unchanged.
-5. Return ONLY the standalone question — no explanation, no quotes, no JSON."""
+THANKS_WORDS = ("merci", "thanks", "thank you", "gracias", "danke", "grazie")
+BYE_WORDS = ("au revoir", "à plus", "bye", "bonne journée", "goodbye",
+             "adiós", "tschüss", "arrivederci", "auf wiedersehen")
+OK_WORDS = ("ok", "d'accord", "parfait", "très bien", "great",
+            "perfect", "perfecto", "perfetto")
 
 
-def looks_like_followup(question, history):
-    if not history:
-        return False
-    q = question.lower().strip()
-    if any(q.startswith(s) for s in FOLLOWUP_STARTERS):
-        return True
-    if len(q.split()) <= FOLLOWUP_MAX_WORDS:
-        return True
-    if any(w in q.split() for w in REFERENCE_WORDS):
-        return True
-    return False
-
-
-def rewrite_query(question, history):
-    """Use the LLM to rewrite a follow-up as a standalone question."""
-    history_text = "\n".join(
-        f"Q: {h['question']}\nA: {h['answer_preview']}"
-        for h in history[-3:]
+def detect_language(text):
+    """Best-effort language detection for short chat messages.
+    Returns one of: fr, en, es, de, it. Defaults to 'fr' if no signal."""
+    if not text:
+        return "fr"
+    t = text.lower().strip()
+    words = set(
+        t.replace("?", " ").replace("!", " ").replace(".", " ")
+         .replace(",", " ").replace("'", " ").split()
     )
-    prompt = (
-        f"Conversation:\n{history_text}\n\n"
-        f"Follow-up question: {question}\n\n"
-        "Standalone question:"
-    )
-    body = {
-        "model": MODEL,
-        "messages": [
-            {"role": "system", "content": REWRITE_SYSTEM},
-            {"role": "user", "content": prompt},
-        ],
-        "think": False,
-        "stream": False,
-        "options": {"num_ctx": 2048, "temperature": 0},
-    }
-    req = urllib.request.Request(
-        URL,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        data = json.load(resp)
-    raw = data["message"]["content"].strip()
-    line = raw.splitlines()[0].strip() if raw else ""
-    return line or question
+    scores = {}
+    for lang, hints in LANG_HINTS.items():
+        s = 2 * len(words & hints["words"])
+        if hints["chars"]:
+            for ch in hints["chars"]:
+                if ch in t:
+                    s += 1
+        scores[lang] = s
+    best = max(scores, key=scores.get)
+    return best if scores[best] > 0 else "fr"
+
+
+def pick_canned_reply(message):
+    lang = detect_language(message)
+    bucket = CANNED.get(lang, CANNED["fr"])
+    q = message.lower().strip()
+    if any(w in q for w in BYE_WORDS):
+        return bucket["bye"]
+    if any(w in q for w in THANKS_WORDS):
+        return bucket["thanks"]
+    if any(w in q for w in OK_WORDS):
+        return bucket["ok"]
+    return bucket["greeting"]
 
 
 class Chatbot:
-    def __init__(self, verbose=False, rewrite=True):
+    def __init__(self, verbose=False):
         self.res = load_resources()
+        self.router = Router(embedder=self.res["embedder"])
+        self.memory = Memory(window=HISTORY_WINDOW_TURNS)
         self.verbose = verbose
-        self.rewrite_enabled = rewrite
-        self.history = []
+
+    def _rag_history(self):
+        """Only turns that were real RAG answers — chat/meta turns are noise
+        for the answer prompt and for follow-up gluing."""
+        return self.memory.rag_history()
 
     def handle_command(self, line):
         parts = line.strip().split(maxsplit=1)
         name = parts[0].lower()
-        arg = parts[1].strip().lower() if len(parts) > 1 else ""
-
         if name in ("/quit", "/exit", "/q"):
             return False
         if name == "/help":
@@ -122,85 +193,92 @@ class Chatbot:
         elif name == "/verbose":
             self.verbose = not self.verbose
             print(f"Verbose: {'ON' if self.verbose else 'OFF'}")
-        elif name == "/rewrite":
-            if arg in ("on", "true", "1"):
-                self.rewrite_enabled = True
-            elif arg in ("off", "false", "0"):
-                self.rewrite_enabled = False
-            else:
-                self.rewrite_enabled = not self.rewrite_enabled
-            print(f"Réécriture des questions de suivi: "
-                  f"{'ON' if self.rewrite_enabled else 'OFF'}")
         elif name == "/history":
             self.print_history()
         elif name == "/reset":
-            self.history.clear()
+            self.memory.clear()
             print("Historique effacé.")
         else:
             print(f"Commande inconnue: {name}. Tapez /help.")
         return True
 
     def print_history(self):
-        if not self.history:
+        if not self.memory.turns:
             print("(historique vide)")
             return
-        for i, h in enumerate(self.history, 1):
-            print(f"{i}. [{h['timestamp']}] {h['question']}")
-            print(f"   → {h['answer_preview']}")
-            if h["rewritten_from"]:
-                print(f"   (réécrit depuis: {h['rewritten_from']})")
+        for i, t in enumerate(self.memory.turns, 1):
+            print(f"{i}. [{t.timestamp}] route={t.route}  {t.question}")
+            preview = t.answer[:150] + ("..." if len(t.answer) > 150 else "")
+            print(f"   → {preview}")
+            if t.shaped_query and t.shaped_query != t.question:
+                print(f"   (shaped_query: {t.shaped_query})")
+            if t.cited_chunk_ids:
+                print(f"   chunks: {', '.join(t.cited_chunk_ids)}")
 
-    def ask(self, question):
-        original = question
-        rewritten_from = None
-        if self.rewrite_enabled and looks_like_followup(question, self.history):
-            try:
-                standalone = rewrite_query(question, self.history)
-                if standalone and standalone != question:
-                    question = standalone
-                    rewritten_from = original
-            except Exception as e:
-                print(f"(avertissement: réécriture impossible: {e})", file=sys.stderr)
-        record = answer_question(question, self.res)
-        return record, question, rewritten_from
+    def ask(self, message):
+        rag_hist = self._rag_history()
+        r = self.router.classify(message, has_history=bool(rag_hist))
+        route = r["route"]
+        decision = shape(route, message, rag_hist)
 
-    def run(self):
-        print(BANNER)
-        print(f"Modèle: {MODEL}  |  Top-{TOP_K} passages  |  "
-              f"Verbose: {'ON' if self.verbose else 'OFF'}  |  "
-              f"Réécriture: {'ON' if self.rewrite_enabled else 'OFF'}")
-        print("Tapez /help pour l'aide.\n")
+        result = {
+            "message": message,
+            "router": r,
+            "route": route,
+            "decision": decision,
+        }
 
-        while True:
-            try:
-                line = input("Vous > ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print("\nAu revoir.")
-                break
+        if decision.action == "chat_reply":
+            result["kind"] = "chat"
+            result["reply"] = pick_canned_reply(message)
+            return result
 
-            if not line:
-                continue
+        if decision.action == "meta_reply":
+            if not rag_hist:
+                # No previous RAG answer to refer to — behave like chat
+                result["kind"] = "chat"
+                result["reply"] = CANNED["default"]
+                return result
+            result["kind"] = "meta"
+            print("  (reformulation…)", flush=True)
+            result["reply"] = reply_meta(message, rag_hist)
+            return result
 
-            if line.startswith("/"):
-                if not self.handle_command(line):
-                    print("Au revoir.")
-                    break
-                continue
+        # retrieve_and_answer
+        result["kind"] = "rag"
+        print("  (recherche dans les documents…)", flush=True)
+        result["record"] = answer_question_v2(
+            retrieval_query=decision.shaped_query,
+            message=message,
+            res=self.res,
+            history=rag_hist,
+        )
+        return result
 
-            try:
-                record, used_q, rewritten_from = self.ask(line)
-            except KeyboardInterrupt:
-                print("\n(interrompu)")
-                continue
-            except Exception as e:
-                print(f"Erreur: {e}", file=sys.stderr)
-                continue
-
+    def print_result(self, result):
+        r = result["router"]
+        print()
+        if self.verbose:
+            print(
+                f"  [route={result['route']}  score={r['score']:.3f}  "
+                f"margin={r['margin']:.3f}  fallback={r['fallback_used']}  "
+                f"demoted={r['demoted']}]"
+            )
+            d = result["decision"]
+            if d.shaped_query and d.shaped_query != result["message"]:
+                print(f"  [shaped_query={d.shaped_query!r}]")
             print()
-            if rewritten_from:
-                print(f"  ↳ question reformulée: {used_q}")
-            print(format_answer(record, self.res))
 
+        kind = result["kind"]
+        if kind == "chat":
+            print(result["reply"])
+        elif kind == "meta":
+            print(result["reply"]["answer"])
+            if self.verbose:
+                print(f"  (meta latency: {result['reply']['latency_s']} s)")
+        else:
+            record = result["record"]
+            print(format_answer(record, self.res))
             if self.verbose:
                 print()
                 print("Chunks récupérés:")
@@ -208,27 +286,68 @@ class Chatbot:
                     print(f"  {c['rank']}. {c['chunk_id']} ({c['score']:.2f})")
                 print(f"Tokens: {record['tokens']}   Latence: {record['latency_s']} s")
                 print(f"Checks: {record['checks']}")
-            print()
 
-            answer_text = record["parsed"]["answer"]
-            preview = answer_text[:150] + ("..." if len(answer_text) > 150 else "")
-            self.history.append({
-                "question": used_q,
-                "rewritten_from": rewritten_from,
-                "answer_preview": preview,
-                "record": record,
-                "timestamp": datetime.now().strftime("%H:%M:%S"),
-            })
+    def record_turn(self, result):
+        kind = result["kind"]
+        if kind == "chat":
+            answer = result["reply"]
+            cited = []
+        elif kind == "meta":
+            answer = result["reply"]["answer"]
+            cited = []
+        else:
+            parsed = result["record"]["parsed"]
+            answer = parsed["answer"]
+            cited = [parsed["chunk_id"]] if parsed["chunk_id"] else []
+
+        self.memory.append(Turn(
+            question=result["message"],
+            route=result["route"],
+            shaped_query=result["decision"].shaped_query or "",
+            answer=answer,
+            cited_chunk_ids=cited,
+            timestamp=datetime.now().strftime("%H:%M:%S"),
+        ))
+
+    def run(self):
+        print(BANNER)
+        print(f"Modèle: {LLM_MODEL}  |  Top-{TOP_K} passages  |  "
+              f"Verbose: {'ON' if self.verbose else 'OFF'}")
+        print("Tapez /help.\n")
+
+        while True:
+            try:
+                line = input("Vous > ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nAu revoir.")
+                break
+            if not line:
+                continue
+            if line.startswith("/"):
+                if not self.handle_command(line):
+                    print("Au revoir.")
+                    break
+                continue
+
+            try:
+                result = self.ask(line)
+            except KeyboardInterrupt:
+                print("\n(interrompu)")
+                continue
+            except Exception as e:
+                print(f"Erreur: {e}", file=sys.stderr)
+                continue
+
+            self.print_result(result)
+            self.record_turn(result)
+            print()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Réglo terminal chatbot")
-    parser.add_argument("-v", "--verbose", action="store_true",
-                        help="Show retrieved chunks and checks on each turn")
-    parser.add_argument("--no-rewrite", action="store_true",
-                        help="Disable follow-up rewriting (default: on)")
+    parser = argparse.ArgumentParser(description="Réglo Option C chatbot")
+    parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
-    Chatbot(verbose=args.verbose, rewrite=not args.no_rewrite).run()
+    Chatbot(verbose=args.verbose).run()
 
 
 if __name__ == "__main__":

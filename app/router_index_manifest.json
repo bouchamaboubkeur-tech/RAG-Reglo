@@ -1,0 +1,13 @@
+{
+  "model_name": "BAAI/bge-m3",
+  "embedding_dim": 1024,
+  "total_count": 160,
+  "per_route_count": {
+    "chat": 40,
+    "meta": 40,
+    "follow_up": 40,
+    "research": 40
+  },
+  "created_at": "2026-12-16T13:48:05.206770+00:00",
+  "json_sha256": "f718ef59f7b2834d9b5ad20f5a484c0b45c568bd0f2f967def60ebd2d9fc03f5"
+}
