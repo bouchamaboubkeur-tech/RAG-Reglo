@@ -405,6 +405,20 @@ function attachEvents() {
   document.getElementById('btn-history').addEventListener('click', openHistory);
   document.getElementById('btn-close-history').addEventListener('click', closeHistory);
 
+  // Suggestion chips (empty state)
+  document.querySelectorAll('.suggestion').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const q = btn.dataset.q;
+      if (q && !state.sending) {
+        sendMessage(q);
+        const input = document.getElementById('input');
+        input.value = '';
+        autoResize();
+        updateInput();
+      }
+    });
+  });
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeHistory();
   });

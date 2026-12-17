@@ -10,7 +10,8 @@
   <div id="app">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark">R</span>
+        <img src="/static/PS.webp" alt="Université Paris-Saclay" class="brand-logo">
+        <div class="brand-divider"></div>
         <div class="brand-text">
           <div class="brand-title">Réglo</div>
           <div class="brand-subtitle">Assistant réglementation · Université Paris-Saclay</div>
@@ -20,8 +21,22 @@
         <button id="btn-verbose" class="btn btn-ghost" title="Mode verbeux">
           <span class="btn-dot"></span> Verbose
         </button>
-        <button id="btn-history" class="btn btn-ghost" title="Historique">Historique</button>
+        <button id="btn-history" class="btn btn-ghost" title="Historique">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2" stroke-linecap="round"
+               stroke-linejoin="round">
+            <path d="M3 3v5h5"/>
+            <path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/>
+            <path d="M12 7v5l4 2"/>
+          </svg>
+          Historique
+        </button>
         <button id="btn-new" class="btn btn-primary" title="Nouvelle conversation">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="2" stroke-linecap="round"
+               stroke-linejoin="round">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
           Nouvelle conversation
         </button>
       </div>
@@ -30,10 +45,22 @@
     <main id="chat-container">
       <div id="messages" class="messages"></div>
       <div id="empty-state" class="empty-state">
-        <div class="empty-icon">?</div>
+        <div class="empty-icon">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none"
+               stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+               stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            <path d="M8 9h8M8 13h5"/>
+          </svg>
+        </div>
         <div class="empty-title">Posez votre question</div>
         <div class="empty-subtitle">
           Réglementation, examens, crédits ECTS, stages, soutenance…
+        </div>
+        <div class="empty-suggestions">
+          <button class="suggestion" data-q="Quels sont les crédits ECTS nécessaires pour valider un semestre ?">Crédits ECTS</button>
+          <button class="suggestion" data-q="Quelles sont les règles pour un stage de fin d'études ?">Règles de stage</button>
+          <button class="suggestion" data-q="Comment se déroule la soutenance de mémoire ?">Soutenance</button>
         </div>
       </div>
     </main>
@@ -63,7 +90,16 @@
 
   <aside id="history-drawer" class="drawer hidden">
     <div class="drawer-header">
-      <div class="drawer-title">Historique de la session</div>
+      <div class="drawer-title">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="2" stroke-linecap="round"
+             stroke-linejoin="round">
+          <path d="M3 3v5h5"/>
+          <path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/>
+          <path d="M12 7v5l4 2"/>
+        </svg>
+        Historique de la session
+      </div>
       <button id="btn-close-history" class="btn btn-ghost">Fermer</button>
     </div>
     <div id="history-content" class="drawer-content"></div>
