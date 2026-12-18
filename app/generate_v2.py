@@ -6,6 +6,8 @@
 - META_SYSTEM = instructions for conversation-management
 
 Retrieval and citation check are reused from src.generate / src.retrieval.
+E3: answer_question_v2 now uses the shared retrieve_context(), so the
+chatbot uses exactly the same dense+rerank retrieval as the pipeline.
 """
 
 import json
@@ -21,18 +23,16 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.config import (
     LLM_MODEL as MODEL,
-    N_CANDIDATES,
     NUM_CTX,
     OLLAMA_URL as URL,
-    TOP_K,
 )
 from src.generate import (
     SCHEMA,
     SYSTEM as BASE_SYSTEM,
     check_citation,
     parse_output,
+    retrieve_context,
 )
-from src.retrieval.dense import retrieve_dense as retrieve
 
 from app.config import META_MAX_TOKENS
 
@@ -107,8 +107,7 @@ def answer_question_v2(retrieval_query, message, res, history):
     """RAG with history. retrieval_query is what retrieval uses (may be glued for
     follow-ups); message is what goes into the prompt's Question: line."""
     t0 = time.time()
-    candidates = retrieve(retrieval_query, res, N_CANDIDATES)
-    context = candidates[:TOP_K]
+    candidates, context = retrieve_context(retrieval_query, res)
     prompt = build_answer_prompt(message, context, res["docs"], history)
     data = ask_answer_llm(prompt)
     raw = data["message"]["content"]
@@ -117,11 +116,9 @@ def answer_question_v2(retrieval_query, message, res, history):
     return {
         "question": message,
         "retrieval_query": retrieval_query,
-        "candidates": [
-            {"chunk_id": c["chunk_id"], "rank": r, "score": round(s, 4)}
-            for r, (c, s) in enumerate(candidates, 1)
-        ],
+        "candidates": candidates,
         "context_chunks": [c["chunk_id"] for c, _ in context],
+        "top1_rerank_score": candidates[0].get("rerank_score") if candidates else None,
         "raw_output": raw,
         "parse_error": parse_error,
         "parsed": parsed,

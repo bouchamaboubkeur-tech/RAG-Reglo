@@ -10,6 +10,9 @@ What changed compared with the previous version:
   - the code checks that the quote really is in the cited chunk
   - retrieval gets 10 candidates (for the logs), only the top 5 go to the model (same as before)
 Retrieval itself is unchanged: dense bge-m3, same cache as baseline.py.
+
+E3: optional cross-encoder reranking. retrieve_context() is the single
+shared retrieval entry point. With USE_RERANKER=False it reproduces run 0.
 """
 import csv
 import hashlib
@@ -28,11 +31,15 @@ from src.config import (
     EMBEDDER_MODEL as EMBEDDER,
     LLM_MODEL as MODEL,
     N_CANDIDATES,
+    N_RERANK_CANDIDATES,
     NUM_CTX,
     OLLAMA_URL as URL,
     TOP_K,
+    USE_RERANKER,
 )
 from src.retrieval.dense import load_dense_index, retrieve_dense as retrieve
+from src.retrieval.rerank import load_reranker, rerank as rerank_candidates
+
 MIN_QUOTE_CHARS = 15  # a quote shorter than this is not accepted as proof
 
 SYSTEM = """You answer questions about Université Paris-Saclay regulations.
@@ -100,10 +107,58 @@ def load_docs():
 
 
 def load_resources():
-    """Load everything once: chunks, embeddings, documents, embedder (CPU)."""
+    """Load everything once: chunks, embeddings, documents, embedder (CPU).
+
+    The reranker is also loaded once here when USE_RERANKER is True.
+    app/server.py shares RESOURCES across sessions.
+    """
     res = load_dense_index(CHUNKS, CACHE, EMBEDDER)
     res["docs"] = load_docs()
+    res["reranker"] = load_reranker() if USE_RERANKER else None
     return res
+
+
+# ---------- shared retrieval ----------
+
+def retrieve_context(query, res):
+    """Return (candidate_items, context_pairs).
+
+    candidate_items: one dict per candidate in the final ranked pool.
+    context_pairs:   the top TOP_K (chunk, score) pairs given to the LLM.
+
+    With USE_RERANKER=False this is exactly the previous dense behaviour:
+    dense top N_CANDIDATES, context = dense top TOP_K.
+    """
+    if USE_RERANKER:
+        dense = retrieve(query, res, N_RERANK_CANDIDATES)
+        reranked = rerank_candidates(query, dense, top_n=None)
+
+        candidate_items = []
+        for item in reranked:
+            candidate_items.append({
+                "chunk_id": item["chunk"]["chunk_id"],
+                "rank": item["rerank_rank"],
+                "dense_rank": item["dense_rank"],
+                "dense_score": round(float(item["dense_score"]), 4),
+                "rerank_score": round(float(item["rerank_score"]), 4),
+            })
+
+        context = [(item["chunk"], item["rerank_score"]) for item in reranked[:TOP_K]]
+        return candidate_items, context
+
+    dense = retrieve(query, res, N_CANDIDATES)
+    candidate_items = []
+    for rank, (chunk, score) in enumerate(dense, 1):
+        candidate_items.append({
+            "chunk_id": chunk["chunk_id"],
+            "rank": rank,
+            "dense_rank": rank,
+            "dense_score": round(float(score), 4),
+            "rerank_score": None,
+        })
+
+    context = dense[:TOP_K]
+    return candidate_items, context
 
 
 # ---------- prompt and model ----------
@@ -174,17 +229,18 @@ def check_citation(parsed, context):
 def answer_question(question, res):
     """Returns a record with everything needed for the log and for display."""
     t0 = time.time()
-    candidates = retrieve(question, res, N_CANDIDATES)
-    context = candidates[:TOP_K]
+    candidates, context = retrieve_context(question, res)
     data = ask_llm(build_prompt(question, context, res["docs"]))
     raw = data["message"]["content"]
     parsed, parse_error = parse_output(raw)
     checks = check_citation(parsed, context)
+
+    top1_rerank = candidates[0].get("rerank_score") if candidates else None
     return {
         "question": question,
-        "candidates": [{"chunk_id": c["chunk_id"], "rank": r, "score": round(s, 4)}
-                       for r, (c, s) in enumerate(candidates, 1)],
+        "candidates": candidates,
         "context_chunks": [c["chunk_id"] for c, _ in context],
+        "top1_rerank_score": top1_rerank,
         "raw_output": raw,
         "parse_error": parse_error,
         "parsed": parsed,
@@ -228,7 +284,17 @@ def main():
     record = answer_question(sys.argv[1], res)
     print("\nRetrieved:")
     for c in record["candidates"][:TOP_K]:
-        print(f"  {c['rank']}. {c['chunk_id']}  ({c['score']:.2f})")
+        dense_rank = c.get("dense_rank")
+        dense_score = c.get("dense_score")
+        rerank_score = c.get("rerank_score")
+        parts = [f"  {c['rank']}. {c['chunk_id']}"]
+        if dense_rank is not None:
+            parts.append(f"dense#{dense_rank}")
+        if dense_score is not None:
+            parts.append(f"dense={dense_score:.2f}")
+        if rerank_score is not None:
+            parts.append(f"rerank={rerank_score:.2f}")
+        print("  ".join(parts))
     print(f"Tokens: {record['tokens']}   Latency: {record['latency_s']} s")
     print(f"Checks: {record['checks']}")
     print("\n" + format_answer(record, res))

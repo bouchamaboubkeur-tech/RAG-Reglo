@@ -11,6 +11,8 @@ Whole test set (creates eval/results/<run_id>/config.json + log.jsonl):
 The log has one JSON line per question: candidates, context, raw model output,
 citation checks, latency, tokens (spec, section 11). Metrics are computed
 later by evaluate_answers.py; the summary printed here is only a quick look.
+
+E3: make_config() records whether reranking was used and the reranker settings.
 """
 import argparse
 import csv
@@ -22,7 +24,14 @@ from datetime import datetime
 from pathlib import Path
 
 from src import generate as g
-from src.config import EVAL_RESULTS_DIR as RESULTS
+from src.config import (
+    EVAL_RESULTS_DIR as RESULTS,
+    N_CANDIDATES,
+    N_RERANK_CANDIDATES,
+    RERANKER_MODEL,
+    RERANK_MAX_LENGTH,
+    USE_RERANKER,
+)
 
 
 # ---------- test set ----------
@@ -64,18 +73,24 @@ def file_md5(path):
 
 
 def make_config(res):
+    rerank_py = Path(g.__file__).resolve().parent / "retrieval" / "rerank.py"
     return {
         "generator": g.MODEL,
         "embedder": g.EMBEDDER,
-        "retrieval": "dense only",
+        "retrieval": "dense + rerank" if USE_RERANKER else "dense only",
+        "use_reranker": USE_RERANKER,
+        "reranker": RERANKER_MODEL if USE_RERANKER else None,
+        "n_rerank_candidates": N_RERANK_CANDIDATES if USE_RERANKER else None,
+        "rerank_max_length": RERANK_MAX_LENGTH if USE_RERANKER else None,
         "top_k_to_llm": g.TOP_K,
-        "n_candidates_logged": g.N_CANDIDATES,
+        "n_candidates_logged": N_RERANK_CANDIDATES if USE_RERANKER else N_CANDIDATES,
         "num_ctx": g.NUM_CTX,
         "temperature": 0,
         "chunks_md5": res["chunks_key"][:10],
         "n_chunks": len(res["chunks"]),
         "generate_py_md5": file_md5(g.__file__),
         "pipeline_py_md5": file_md5(__file__),
+        "rerank_py_md5": file_md5(rerank_py) if rerank_py.exists() else None,
     }
 
 
@@ -137,7 +152,17 @@ def run_single(question):
                            ensure_ascii=False) + "\n")
     print("\nRetrieved:")
     for c in record["candidates"][:g.TOP_K]:
-        print(f"  {c['rank']}. {c['chunk_id']}  ({c['score']:.2f})")
+        dense_rank = c.get("dense_rank")
+        dense_score = c.get("dense_score")
+        rerank_score = c.get("rerank_score")
+        parts = [f"  {c['rank']}. {c['chunk_id']}"]
+        if dense_rank is not None:
+            parts.append(f"dense#{dense_rank}")
+        if dense_score is not None:
+            parts.append(f"dense={dense_score:.2f}")
+        if rerank_score is not None:
+            parts.append(f"rerank={rerank_score:.2f}")
+        print("  ".join(parts))
     print(f"\n{g.format_answer(record, res)}")
     print(f"\n[checks {record['checks']}, {record['latency_s']} s, tokens {record['tokens']}]")
 

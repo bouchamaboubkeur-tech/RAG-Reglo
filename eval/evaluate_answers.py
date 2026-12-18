@@ -20,8 +20,8 @@ Failure classes (one per question, first match wins):
                    fix the test set
   parse_error      the model output was not valid JSON
   missed_refusal   unanswerable question, but the model answered
-  never_retrieved  no gold chunk in the 10 candidates
-  ranked_low       a gold chunk is in the candidates but not in the 5 given to the model
+  never_retrieved  no gold chunk in the candidate pool (10 for dense only, 30 with reranker)
+  ranked_low       a gold chunk is in the pool but not in the 5 context chunks
   wrong_refusal    gold was in the context, the model said "not found"
   wrong_citation   gold was in the context, the model cited another chunk (may be a
                    valid alternative: read these by hand)
@@ -203,6 +203,21 @@ def report(records, run, config):
           f"- tokens per question: input mean {statistics.mean(tin):.0f}, "
           f"output mean {statistics.mean(tout):.0f}" if tin and tout else "- tokens: not logged",
           ""]
+
+    # Optional: only when the log contains top1_rerank_score (new E3 logs).
+    scored = [(r.get("top1_rerank_score"), r["answerable"]) for r in records
+              if r.get("top1_rerank_score") is not None]
+    if scored:
+        L += ["## Top-1 reranker score (when logged)", ""]
+        for label, value in (("answerable", True), ("unanswerable", False)):
+            xs = [s for s, a in scored if a is value]
+            if xs:
+                L.append(
+                    f"- {label}: n={len(xs)}, min {min(xs):.2f}, "
+                    f"median {statistics.median(xs):.2f}, max {max(xs):.2f}"
+                )
+        L.append("")
+
     return "\n".join(L)
 
 
